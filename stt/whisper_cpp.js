@@ -57,19 +57,14 @@ export class WhisperCppSTT extends STTProvider {
       // Nota: Fetch API soporta FormData en Node.js desde v18.10+
       const formData = new FormData();
       const blob = new Blob([wavBuffer], { type: "audio/wav" });
-      formData.append("audio", blob, "audio.wav");
+      formData.append("file", blob, "audio.wav");
+      formData.append("response_format", "json");
+      formData.append("language", this.language);
       
-      // 3. Parámetros de la API
-      // Whisper.cpp server acepta:
-      // - language: Código de idioma ISO 639-1 (ej: "es", "en", "fr")
-      // - translate: Traducir a inglés (por defecto false)
-      const params = new URLSearchParams({
-        language: this.language,
-        translate: "false", // Mantener idioma original
-      });
+      // 3. No se necesitan parámetros en URL
 
       // 4. Llamar al servidor HTTP
-      const url = `${this.baseUrl}/inference?${params.toString()}`;
+      const url = `${this.baseUrl}/inference`;
       const t0 = Date.now();
       
       const response = await Promise.race([
@@ -93,8 +88,8 @@ export class WhisperCppSTT extends STTProvider {
       const json = await response.json();
       const elapsed = Date.now() - t0;
 
-      // 5. Extraer resultado
-      const text = json.result ?? "";
+      // 5. Extraer resultado (la API devuelve "text", no "result")
+      const text = json.text ?? "";
       
       if (text.trim()) {
         console.log(
