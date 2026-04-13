@@ -1,5 +1,6 @@
 import { SpeachesSTT } from "./speaches.js";
 import { OpenAIWhisperSTT } from "./openai_whisper.js";
+import { WhisperCppSTT } from "./whisper_cpp.js";
 
 /**
  * @param {object} config - config.stt completo
@@ -11,6 +12,8 @@ export function getSTTProvider(config) {
       return new SpeachesSTT(config.speaches);
     case "openai-whisper":
       return new OpenAIWhisperSTT(config.openai_whisper);
+    case "whisper-cpp":
+      return new WhisperCppSTT(config.whisper_cpp);
     default:
       throw new Error(`STT provider desconocido: "${config.provider}"`);
   }

@@ -15,14 +15,21 @@ base_delay_ms = 1000
 max_delay_ms = 30000
 
 [stt]
-# Gratis: 'speaches' (local faster-whisper)
-# Pago:   'openai-whisper'
-provider = "speaches"
+# Proveedores disponibles:
+# - 'speaches'     (local, requiere servidor http://localhost:8000)
+# - 'whisper-cpp'  (local, requiere servidor http://localhost:8000) [RECOMENDADO]
+# - 'openai-whisper' (cloud, requiere API key)
+provider = "whisper-cpp"
 
 [stt.speaches]
 url = "http://localhost:8000"
 language = "es"
 model = "base"
+
+[stt.whisper_cpp]
+url = "http://localhost:8000"
+language = "es"
+timeout = 30000   # Timeout en ms
 
 [stt.openai_whisper]
 api_key = ""   # OPENAI_API_KEY
