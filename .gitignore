@@ -4,3 +4,5 @@
 /dist
 /voiceguard.db
 /models/*
+voiceguard.db-shm
+voiceguard.db-wal
