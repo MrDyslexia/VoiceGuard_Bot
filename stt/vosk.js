@@ -105,14 +105,16 @@ export class VoskSTT extends STTProvider {
       this.isReady = false;
     });
 
-    // Esperar a que el servidor esté listo (timeout 30s)
+    // Esperar a que el servidor esté listo (timeout 120s para cargar modelo grande)
+    // Nota: Cargar un modelo de 2+ GB puede tomar 20-40 segundos
     const startTime = Date.now();
     const checkReady = setInterval(() => {
       if (this.isReady) {
         clearInterval(checkReady);
-      } else if (Date.now() - startTime > 30000) {
+        console.log(`[VoskSTT] Servidor listo después de ${Date.now() - startTime}ms`);
+      } else if (Date.now() - startTime > 120000) {
         clearInterval(checkReady);
-        console.error("[VoskSTT] Timeout esperando que servidor Python esté listo");
+        console.error("[VoskSTT] Timeout esperando que servidor Python esté listo (120s)");
       }
     }, 100);
   }
