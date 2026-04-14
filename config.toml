@@ -16,10 +16,11 @@ max_delay_ms = 30000
 
 [stt]
 # Proveedores disponibles:
-# - 'speaches'     (local, requiere servidor http://localhost:8000)
-# - 'whisper-cpp'  (local, requiere servidor http://localhost:8000) [RECOMENDADO]
+# - 'speaches'       (local, requiere servidor http://localhost:8000)
+# - 'whisper-cpp'    (local, requiere servidor http://localhost:8000)
+# - 'vosk'           (local, streaming nativo en tiempo real) [RECOMENDADO]
 # - 'openai-whisper' (cloud, requiere API key)
-provider = "whisper-cpp"
+provider = "vosk"
 
 [stt.speaches]
 url = "http://localhost:8000"
@@ -30,6 +31,11 @@ model = "base"
 url = "http://localhost:8000"
 language = "es"
 timeout = 30000   # Timeout en ms
+
+[stt.vosk]
+model_path = "./models/vosk-model-es-0.42"
+language = "es"
+enable_rescoring = false   # true=mejor precisión (800ms), false=baja latencia (200ms)
 
 [stt.openai_whisper]
 api_key = ""   # OPENAI_API_KEY

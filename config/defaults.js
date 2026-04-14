@@ -16,7 +16,7 @@ export const DEFAULTS = {
     },
   },
   stt: {
-    provider: "speaches",
+    provider: "vosk",
     speaches: {
       url: "http://localhost:8000",
       language: "es",
@@ -25,6 +25,11 @@ export const DEFAULTS = {
     openai_whisper: {
       api_key: "",
       model: "whisper-1",
+    },
+    vosk: {
+      model_path: "./models/vosk-model-es-0.42",
+      language: "es",
+      enable_rescoring: false,
     },
   },
   tts: {
