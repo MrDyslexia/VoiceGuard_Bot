@@ -66,6 +66,9 @@ def process_pcm_chunk(user_id, pcm_bytes):
         emit_json({"error": "Modelo no cargado"})
         return
     
+    if not pcm_bytes:
+        return
+    
     # Crear o reutilizar KaldiRecognizer para este usuario
     if user_id not in recognizers:
         recognizers[user_id] = KaldiRecognizer(model, 16000)
@@ -79,16 +82,20 @@ def process_pcm_chunk(user_id, pcm_bytes):
         result = json.loads(recognizer.Result())
         final_text_list = result.get("result", [])
         
-        # Extraer solo los campos de texto
-        final_text_str = " ".join([item.get("conf", "") for item in final_text_list if isinstance(item, dict) and item.get("conf")])
+        # Extraer solo los campos de texto (cada item tiene formato {"conf": num, "result": "palabra"})
+        final_text_str = " ".join([
+            item.get("result", "") 
+            for item in final_text_list 
+            if isinstance(item, dict) and item.get("result")
+        ])
         
-        if final_text_str.strip():
-            emit_json({
-                "user_id": user_id,
-                "text": final_text_str.strip(),
-                "final": True
-            })
-            logger.info(f"Final result user_id={user_id}: {final_text_str}")
+        # Emitir resultado (incluso si está vacío)
+        emit_json({
+            "user_id": user_id,
+            "text": final_text_str.strip(),
+            "final": True
+        })
+        logger.info(f"Final result user_id={user_id}: {final_text_str.strip()}")
         
         # Reiniciar reconocedor para próximo utterance
         recognizers[user_id] = KaldiRecognizer(model, 16000)
@@ -142,19 +149,27 @@ def handle_command(cmd):
             user_id = cmd.get("user_id")
             if user_id and user_id in recognizers:
                 recognizer = recognizers[user_id]
-                result = json.loads(recognizer.FinalResult())
-                final_text = result.get("result", [])
+                # Obtener resultado final del reconocedor
+                final_json = recognizer.FinalResult()
+                result = json.loads(final_json)
+                final_text_list = result.get("result", [])
                 
-                if final_text:
-                    final_text_str = " ".join(str(item) if isinstance(item, str) else item.get("conf", "") for item in final_text)
-                    emit_json({
-                        "user_id": user_id,
-                        "text": final_text_str,
-                        "final": True
-                    })
-                    logger.info(f"Explicit final result user_id={user_id}: {final_text_str}")
+                # Extraer texto
+                final_text_str = " ".join([
+                    item.get("result", "") 
+                    for item in final_text_list 
+                    if isinstance(item, dict) and item.get("result")
+                ])
                 
-                # Reiniciar
+                # Emitir resultado (incluso si está vacío)
+                emit_json({
+                    "user_id": user_id,
+                    "text": final_text_str.strip(),
+                    "final": True
+                })
+                logger.info(f"Explicit final result user_id={user_id}: {final_text_str.strip()}")
+                
+                # Reiniciar reconocedor
                 recognizers[user_id] = KaldiRecognizer(model, 16000)
     
     except Exception as e:

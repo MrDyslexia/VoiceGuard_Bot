@@ -2,11 +2,11 @@
 token = ""  # Usar DISCORD_BOT_TOKEN env var
 
 [voice]
-listen_mode = "wake_word"      # 'passive' | 'wake_word'
+listen_mode = "passive"      # 'passive' | 'wake_word'
 wake_word = "bot"
 silence_ms = 1200
 max_ms = 30000
-barge_in = true
+barge_in = false
 vad_threshold = 0.5
 
 [voice.reconnect]

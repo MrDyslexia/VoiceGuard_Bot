@@ -130,54 +130,35 @@ export class VoskSTT extends STTProvider {
     }
 
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        delete this[`result_${userID}`];
-        reject(new Error(`VoskSTT timeout para user ${userID}`));
-      }, 15000); // 15 segundos timeout
-
       const cacheKey = `result_${userID}`;
       const startTime = Date.now();
+      let allChunksSent = false;
 
-      // Dividir el buffer en chunks de ~320ms (10240 bytes @ 16kHz 16bit mono)
-      // para permitir que Vosk procese parcialmente mientras recibe
-      const chunkSize = 10240; // ~640ms @ 16kHz
+      const timeout = setTimeout(() => {
+        delete this[cacheKey];
+        reject(new Error(`VoskSTT timeout para user ${userID}`));
+      }, 15000); // 15 segundos timeout máximo
+
+      // Dividir el buffer en chunks de ~640ms para streaming
+      const chunkSize = 10240; // bytes
       let offset = 0;
 
-      const sendChunks = () => {
+      const sendNextChunk = () => {
         if (offset >= pcmBuffer.length) {
+          allChunksSent = true;
+          
           // Todos los chunks enviados - solicitar resultado final
           const finalCmd = { user_id: userID, final: true };
-
+          
           this.process.stdin.write(JSON.stringify(finalCmd) + "\n", (err) => {
             if (err) {
               clearTimeout(timeout);
-              reject(
-                new Error(`Error enviando comando final: ${err.message}`)
-              );
+              reject(new Error(`Error enviando comando final: ${err.message}`));
               return;
             }
-
-            // Esperar resultado final
-            const checkFinal = setInterval(() => {
-              const results = this[cacheKey] || [];
-              const finalResult = results.find((r) => r.final === true);
-
-              if (finalResult) {
-                clearTimeout(timeout);
-                clearInterval(checkFinal);
-                delete this[cacheKey];
-                resolve(finalResult.text || "");
-                return;
-              }
-
-              // Timeout esperando resultado final
-              if (Date.now() - startTime > 14000) {
-                clearTimeout(timeout);
-                clearInterval(checkFinal);
-                delete this[cacheKey];
-                reject(new Error("No se recibió resultado final del servidor Vosk"));
-              }
-            }, 50);
+            
+            // Ahora esperar el resultado final
+            waitForFinalResult();
           });
           return;
         }
@@ -199,12 +180,36 @@ export class VoskSTT extends STTProvider {
             return;
           }
 
-          // Enviar siguiente chunk con pequeño delay
-          setImmediate(sendChunks);
+          // Pequeño delay antes del siguiente chunk para que Vosk procese
+          setTimeout(sendNextChunk, 10);
         });
       };
 
-      sendChunks();
+      const waitForFinalResult = () => {
+        const checkInterval = setInterval(() => {
+          const results = this[cacheKey] || [];
+          const finalResult = results.find((r) => r.final === true);
+
+          if (finalResult) {
+            clearTimeout(timeout);
+            clearInterval(checkInterval);
+            delete this[cacheKey];
+            resolve(finalResult.text || "");
+            return;
+          }
+
+          // Timeout esperando resultado final (después de enviar chunks)
+          if (Date.now() - startTime > 14000) {
+            clearTimeout(timeout);
+            clearInterval(checkInterval);
+            delete this[cacheKey];
+            reject(new Error("No se recibió resultado final del servidor Vosk"));
+          }
+        }, 50);
+      };
+
+      // Iniciar envío de chunks
+      sendNextChunk();
     });
   }
 
