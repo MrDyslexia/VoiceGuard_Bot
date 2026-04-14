@@ -66,50 +66,64 @@ def process_pcm_chunk(user_id, pcm_bytes):
         emit_json({"error": "Modelo no cargado"})
         return
     
-    if not pcm_bytes:
+    if not pcm_bytes or len(pcm_bytes) == 0:
         return
     
     # Crear o reutilizar KaldiRecognizer para este usuario
     if user_id not in recognizers:
         recognizers[user_id] = KaldiRecognizer(model, 16000)
+        recognizers[user_id].SetWords(None)
         logger.debug(f"Nuevo reconocedor para user_id={user_id}")
     
     recognizer = recognizers[user_id]
     
-    # Procesar el chunk de PCM
-    if recognizer.AcceptWaveform(pcm_bytes):
-        # speechEnd detectado — resultado final
-        result = json.loads(recognizer.Result())
-        final_text_list = result.get("result", [])
-        
-        # Extraer solo los campos de texto (cada item tiene formato {"conf": num, "result": "palabra"})
-        final_text_str = " ".join([
-            item.get("result", "") 
-            for item in final_text_list 
-            if isinstance(item, dict) and item.get("result")
-        ])
-        
-        # Emitir resultado (incluso si está vacío)
-        emit_json({
-            "user_id": user_id,
-            "text": final_text_str.strip(),
-            "final": True
-        })
-        logger.info(f"Final result user_id={user_id}: {final_text_str.strip()}")
-        
-        # Reiniciar reconocedor para próximo utterance
-        recognizers[user_id] = KaldiRecognizer(model, 16000)
-    else:
-        # Resultado parcial (no hay speechEnd aún)
-        partial = json.loads(recognizer.PartialResult())
-        partial_text = partial.get("partial", "")
-        
-        if partial_text:
+    try:
+        # Procesar el chunk de PCM
+        if recognizer.AcceptWaveform(pcm_bytes):
+            # speechEnd detectado — resultado final
+            result_json = recognizer.Result()
+            try:
+                result = json.loads(result_json)
+                final_text_list = result.get("result", [])
+                
+                # Extraer solo los campos de texto
+                final_text_str = " ".join([
+                    item.get("result", "") 
+                    for item in final_text_list 
+                    if isinstance(item, dict) and item.get("result")
+                ])
+            except:
+                final_text_str = ""
+            
+            # Emitir resultado (incluso si está vacío)
             emit_json({
                 "user_id": user_id,
-                "partial": partial_text,
-                "final": False
+                "text": final_text_str.strip(),
+                "final": True,
+                "confidence": 1.0
             })
+            logger.info(f"Final result user_id={user_id}: {final_text_str.strip()}")
+            
+            # Reiniciar reconocedor para próximo utterance
+            recognizers[user_id] = KaldiRecognizer(model, 16000)
+        else:
+            # Resultado parcial (no hay speechEnd aún)
+            partial_json = recognizer.PartialResult()
+            try:
+                partial = json.loads(partial_json)
+                partial_text = partial.get("partial", "")
+                
+                if partial_text:
+                    emit_json({
+                        "user_id": user_id,
+                        "partial": partial_text,
+                        "final": False
+                    })
+            except:
+                pass
+    except Exception as e:
+        logger.error(f"Error procesando PCM para user_id={user_id}: {e}")
+        emit_json({"user_id": user_id, "error": str(e)})
 
 
 def handle_command(cmd):

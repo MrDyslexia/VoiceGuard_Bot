@@ -27,10 +27,9 @@ export class VoskSTT extends STTProvider {
     // Instancia del proceso Python
     this.process = null;
     this.isReady = false;
-
-    // Callbacks para respuestas del servidor
-    this._handlers = new Map(); // Map<requestId, callback>
-    this._requestCounter = 0;
+    
+    // Map<userID, { pending: Promise, state: "waiting" | "done" }>
+    this._transcriptions = new Map();
 
     // Inicializar el servidor Python
     this._initialize();
@@ -43,11 +42,12 @@ export class VoskSTT extends STTProvider {
 
     this.process = spawn("python3", [pythonScript, this.modelPath], {
       stdio: ["pipe", "pipe", "pipe"],
-      encoding: "utf8",
     });
 
-    // Capturar stdout
+    // Buffer para acumular datos incompletos de stdout
     let buffer = "";
+    
+    // Capturar stdout
     this.process.stdout.on("data", (data) => {
       buffer += data.toString();
 
@@ -66,17 +66,35 @@ export class VoskSTT extends STTProvider {
             this.isReady = true;
           } else if (msg.error) {
             console.error(`[VoskSTT] Error del servidor: ${msg.error}`);
+            // Si hay un error para un usuario específico, resolver con error
+            if (msg.user_id && this._transcriptions.has(msg.user_id)) {
+              const entry = this._transcriptions.get(msg.user_id);
+              if (entry.reject) {
+                entry.reject(new Error(msg.error));
+              }
+            }
           } else if (msg.user_id) {
             // Respuesta para un usuario específico (parcial o final)
-            // Guardar en cache para que transcribe() la procese
-            const cacheKey = `result_${msg.user_id}`;
-            if (!this[cacheKey]) {
-              this[cacheKey] = [];
+            const userID = msg.user_id;
+            
+            // Log de resultado
+            if (msg.final) {
+              console.log(`[VoskSTT] Final result for ${userID}: "${msg.text || ""}"`);
+            } else if (msg.partial) {
+              console.log(`[VoskSTT] Partial result for ${userID}: "${msg.partial}"`);
             }
-            this[cacheKey].push(msg);
+            
+            // Si es resultado final, resolver la promesa
+            if (msg.final && this._transcriptions.has(userID)) {
+              const entry = this._transcriptions.get(userID);
+              if (entry.resolve) {
+                entry.resolve(msg.text || "");
+              }
+              this._transcriptions.delete(userID);
+            }
           }
         } catch (e) {
-          console.error(`[VoskSTT] Error parseando JSON: ${line}`);
+          console.error(`[VoskSTT] Error parseando JSON: ${line.substring(0, 100)}`);
         }
       }
     });
@@ -91,6 +109,14 @@ export class VoskSTT extends STTProvider {
       console.error(`[VoskSTT] Proceso Python terminó: code=${code} signal=${signal}`);
       this.isReady = false;
       this.process = null;
+
+      // Rechazar todos los transcriptions pendientes
+      for (const [userID, entry] of this._transcriptions) {
+        if (entry.reject) {
+          entry.reject(new Error("Vosk server process died"));
+        }
+      }
+      this._transcriptions.clear();
 
       // Reintentar inicialización después de 3 segundos
       setTimeout(() => {
@@ -121,6 +147,7 @@ export class VoskSTT extends STTProvider {
 
   /**
    * Transcribe un buffer PCM a texto usando Vosk.
+   * Envia el audio de forma streaming y espera el resultado final.
    *
    * @param {Buffer} pcmBuffer - PCM s16le 16kHz mono (buffer completo del utterance)
    * @param {string} userID - Discord user ID
@@ -132,94 +159,65 @@ export class VoskSTT extends STTProvider {
     }
 
     return new Promise((resolve, reject) => {
-      const cacheKey = `result_${userID}`;
-      const startTime = Date.now();
-      let allChunksSent = false;
+      // Registrar la promesa de transcripción
+      this._transcriptions.set(userID, {
+        resolve,
+        reject,
+        startTime: Date.now(),
+      });
 
       const timeout = setTimeout(() => {
-        delete this[cacheKey];
-        reject(new Error(`VoskSTT timeout para user ${userID}`));
+        if (this._transcriptions.has(userID)) {
+          this._transcriptions.delete(userID);
+          reject(new Error(`VoskSTT timeout para user ${userID} (15s)`));
+        }
       }, 15000); // 15 segundos timeout máximo
 
-      // Dividir el buffer en chunks de ~640ms para streaming
-      const chunkSize = 10240; // bytes
-      let offset = 0;
-
-      const sendNextChunk = () => {
-        if (offset >= pcmBuffer.length) {
-          allChunksSent = true;
-          
-          // Todos los chunks enviados - solicitar resultado final
-          const finalCmd = { user_id: userID, final: true };
-          
-          this.process.stdin.write(JSON.stringify(finalCmd) + "\n", (err) => {
-            if (err) {
-              clearTimeout(timeout);
-              reject(new Error(`Error enviando comando final: ${err.message}`));
-              return;
-            }
-            
-            // Ahora esperar el resultado final
-            waitForFinalResult();
-          });
-          return;
-        }
-
-        // Enviar siguiente chunk
-        const chunk = pcmBuffer.slice(
-          offset,
-          Math.min(offset + chunkSize, pcmBuffer.length)
-        );
-        offset += chunkSize;
-
-        const pcmB64 = chunk.toString("base64");
-        const cmd = { user_id: userID, pcm: pcmB64 };
+      try {
+        // Enviar el buffer completo como un único mensaje
+        // Vosk hará la detección de silencio automáticamente
+        const pcmB64 = pcmBuffer.toString("base64");
+        const cmd = {
+          user_id: userID,
+          pcm: pcmB64,
+        };
 
         this.process.stdin.write(JSON.stringify(cmd) + "\n", (err) => {
           if (err) {
             clearTimeout(timeout);
-            reject(new Error(`Error enviando chunk PCM: ${err.message}`));
+            if (this._transcriptions.has(userID)) {
+              this._transcriptions.delete(userID);
+            }
+            reject(new Error(`Error enviando PCM a Vosk: ${err.message}`));
             return;
           }
-
-          // Pequeño delay antes del siguiente chunk para que Vosk procese
-          setTimeout(sendNextChunk, 10);
         });
-      };
 
-      const waitForFinalResult = () => {
-        const checkInterval = setInterval(() => {
-          const results = this[cacheKey] || [];
-          // Buscar CUALQUIER resultado final (no necesariamente el primero, puede haber múltiples)
-          // Preferir el que tenga texto no vacío
-          const finalResults = results.filter((r) => r.final === true);
-          let finalResult = finalResults.find((r) => (r.text || "").trim().length > 0);
-          
-          // Si no hay resultado final con texto, usar el primero disponible
-          if (!finalResult && finalResults.length > 0) {
-            finalResult = finalResults[0];
-          }
+        // Después de enviar todo el audio, solicitar el resultado final
+        setTimeout(() => {
+          const finalCmd = {
+            user_id: userID,
+            final: true,
+          };
 
-          if (finalResult) {
-            clearTimeout(timeout);
-            clearInterval(checkInterval);
-            delete this[cacheKey];
-            resolve(finalResult.text || "");
-            return;
-          }
+          this.process.stdin.write(JSON.stringify(finalCmd) + "\n", (err) => {
+            if (err) {
+              clearTimeout(timeout);
+              if (this._transcriptions.has(userID)) {
+                this._transcriptions.delete(userID);
+              }
+              reject(new Error(`Error solicitando resultado final: ${err.message}`));
+            }
+          });
+        }, 100); // Small delay después de enviar PCM
 
-          // Timeout esperando resultado final (después de enviar chunks)
-          if (Date.now() - startTime > 14000) {
-            clearTimeout(timeout);
-            clearInterval(checkInterval);
-            delete this[cacheKey];
-            reject(new Error("No se recibió resultado final del servidor Vosk"));
-          }
-        }, 50);
-      };
-
-      // Iniciar envío de chunks
-      sendNextChunk();
+      } catch (err) {
+        clearTimeout(timeout);
+        if (this._transcriptions.has(userID)) {
+          this._transcriptions.delete(userID);
+        }
+        reject(err);
+      }
     });
   }
 
@@ -246,5 +244,13 @@ export class VoskSTT extends STTProvider {
       this.process = null;
     }
     this.isReady = false;
+    
+    // Rechazar todas las transcriptions pendientes
+    for (const [userID, entry] of this._transcriptions) {
+      if (entry.reject) {
+        entry.reject(new Error("VoskSTT destroyed"));
+      }
+    }
+    this._transcriptions.clear();
   }
 }
