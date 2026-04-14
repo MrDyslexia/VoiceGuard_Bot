@@ -1,6 +1,7 @@
 import { decodeOpus } from "./opus.js";
 import { ReconnectionManager } from "./reconnect.js";
 import { Readable } from "stream";
+import { resample48to16mono } from "./resample.js";
 
 // Map<guildId, { connection, channelId, vadManager, pipeline }>
 const _connections = new Map();
@@ -122,6 +123,11 @@ export async function joinChannel(guildId, channelId, vadManager, pipeline) {
 function _subscribeAudio(guildId, connection, vadManager, pipeline) {
   console.log(`[Voice] Suscribiendo a audio opus en guild=${guildId}`);
   const opusStream = connection.receive("opus");
+  
+  // Map para acumular audio por usuario: userID → {audioChunks, silenceDuration, lastFrameTime}
+  const userAudioBuffers = new Map();
+  const BUFFER_TIMEOUT_MS = 3000; // Enviar buffer si ha pasado 3s sin recibir audio
+  const SPEECH_START_THRESHOLD = 100; // ms de audio antes de considerar que hay voz
 
   opusStream.on("data", async (opusData, userID) => {
     if (!opusData || !userID) {
@@ -129,11 +135,51 @@ function _subscribeAudio(guildId, connection, vadManager, pipeline) {
       return;
     }
 
-    console.log(`[Voice] Frame recibido de userID=${userID} dataLen=${opusData.length}`);
-
     try {
       const pcm = decodeOpus(opusData, userID);
-      await vadManager.processFrame(userID, pcm);
+      
+      // Obtener o crear buffer para este usuario
+      if (!userAudioBuffers.has(userID)) {
+        userAudioBuffers.set(userID, {
+          chunks: [],
+          silenceDuration: 0,
+          lastFrameTime: Date.now(),
+          totalDuration: 0,
+          timeoutHandle: null,
+        });
+      }
+      
+      const userBuffer = userAudioBuffers.get(userID);
+      const now = Date.now();
+      const timeSinceLastFrame = now - userBuffer.lastFrameTime;
+      
+      // Si han pasado más de 2 segundos sin audio, resetear el buffer
+      if (timeSinceLastFrame > 2000 && userBuffer.totalDuration > 0) {
+        console.log(`[Voice] Silencio prolongado de ${userBuffer.totalDuration}ms detectado para userID=${userID}`);
+        await _processAndSendAudio(userID, userBuffer, pipeline, guildId);
+        userBuffer.chunks = [];
+        userBuffer.totalDuration = 0;
+      }
+      
+      userBuffer.chunks.push(pcm);
+      userBuffer.totalDuration += pcm.length / (16000 * 2); // aprox ms basado en 16kHz stereo (?) - ajustar
+      userBuffer.lastFrameTime = now;
+      
+      // Limpiar timeout anterior
+      if (userBuffer.timeoutHandle) {
+        clearTimeout(userBuffer.timeoutHandle);
+      }
+      
+      // Establecer nuevo timeout
+      userBuffer.timeoutHandle = setTimeout(async () => {
+        if (userBuffer.totalDuration > SPEECH_START_THRESHOLD) {
+          console.log(`[Voice] Timeout de buffer (${BUFFER_TIMEOUT_MS}ms) para userID=${userID} con ${userBuffer.totalDuration}ms de audio`);
+          await _processAndSendAudio(userID, userBuffer, pipeline, guildId);
+          userBuffer.chunks = [];
+          userBuffer.totalDuration = 0;
+        }
+      }, BUFFER_TIMEOUT_MS);
+      
     } catch (err) {
       console.error(`[Voice] Error procesando frame userID=${userID}: ${err.message}`);
     }
@@ -145,16 +191,35 @@ function _subscribeAudio(guildId, connection, vadManager, pipeline) {
 
   opusStream.on("end", () => {
     console.warn(`[Voice] OpusStream terminado para guild=${guildId}`);
-  });
-
-  // Conectar VAD eventos → pipeline
-  vadManager.on("speechEnd", async (userID, pcmBuffer) => {
-    try {
-      await pipeline.process(guildId, userID, pcmBuffer, connection);
-    } catch (err) {
-      console.error(`[Voice] Pipeline error userID=${userID}: ${err.message}`);
+    // Limpiar todos los buffers
+    for (const [userID, buffer] of userAudioBuffers) {
+      if (buffer.timeoutHandle) clearTimeout(buffer.timeoutHandle);
     }
+    userAudioBuffers.clear();
   });
+}
+
+async function _processAndSendAudio(userID, userBuffer, pipeline, guildId) {
+  if (userBuffer.chunks.length === 0) return;
+  
+  try {
+    // Concatenar todos los chunks (PCM 48kHz stereo)
+    const totalLength = userBuffer.chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+    const combined48k = Buffer.allocUnsafe(totalLength);
+    let offset = 0;
+    for (const chunk of userBuffer.chunks) {
+      chunk.copy(combined48k, offset);
+      offset += chunk.length;
+    }
+    
+    // Resamplear a 16kHz mono
+    const pcm16k = resample48to16mono(combined48k);
+    
+    console.log(`[Voice] Procesando audio para userID=${userID}: ${combined48k.length} bytes (48kHz stereo) → ${pcm16k.length} bytes (16kHz mono)`);
+    await pipeline.process(guildId, userID, pcm16k, null);
+  } catch (err) {
+    console.error(`[Voice] Error enviando audio a pipeline para userID=${userID}: ${err.message}`);
+  }
 }
 
 /**

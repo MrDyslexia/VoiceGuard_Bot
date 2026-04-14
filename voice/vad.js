@@ -45,7 +45,15 @@ export class VADManager extends EventEmitter {
     const float32 = pcm16ToFloat32(pcm16k);
     const user = this._getUser(userID);
 
+    if (pcm48kStereo.length < 100) {
+      console.log(`[VAD] Frame pequeño de ${pcm48kStereo.length} bytes → ${pcm16k.length} bytes → ${float32.length} samples`);
+    }
+
     const frames512 = user.aligner.feed(float32);
+
+    if (frames512.length === 0 && float32.length > 0) {
+      console.log(`[VAD] Frame recibido pero no hay 512-frame alineado aún (buffer acumulado: ${user.aligner.buffer.length} samples)`);
+    }
 
     for (const frame of frames512) {
       const t0 = performance.now();
