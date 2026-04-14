@@ -4,7 +4,10 @@ import { getGuild } from "../database/queries.js";
 
 /**
  * VoicePipeline — orquesta el pipeline completo:
- *   OpusStream → Resample → STT → Mostrar en consola
+ *   AudioProcessor → Transcripción → STT (ya hecha por Vosk) → Guardar en DB
+ *
+ * NOTA: Con AudioProcessor integrado, las transcripciones ya vienen completas desde Vosk.
+ * Este pipeline maneja el post-procesamiento y almacenamiento.
  */
 export class VoicePipeline {
   constructor({ sttProvider, ttsProvider, llmClient, modEngine, config, bot }) {
@@ -20,37 +23,19 @@ export class VoicePipeline {
   }
 
   /**
-   * Procesa un utterance completo.
+   * Procesa una transcripción completada.
    *
    * @param {string} guildId
    * @param {string} userID
-   * @param {Buffer} pcmBuffer - PCM s16le 16kHz mono
-   * @param {object} connection - VoiceConnection de Dysnomia
+   * @param {string} transcript - Transcripción completa de Vosk
    */
-  async process(guildId, userID, pcmBuffer, connection) {
-    if (!pcmBuffer || pcmBuffer.length === 0) {
-      console.warn(`[Pipeline] Buffer vacío para userID=${userID}`);
+  async process(guildId, userID, transcript) {
+    if (!transcript || !transcript.trim()) {
+      console.log(`[Pipeline] Transcripción vacía para userID=${userID}`);
       return;
     }
 
     const t0 = Date.now();
-
-    // ── STT ──────────────────────────────────────────────────────────────────
-    let transcript = "";
-    try {
-      console.log(`[Pipeline] Iniciando STT para userID=${userID} buffer=${pcmBuffer.length} bytes`);
-      transcript = await this.stt.transcribe(pcmBuffer, userID);
-      const elapsed = Date.now() - t0;
-      console.log(`[Pipeline] STT completado en ${elapsed}ms para userID=${userID}`);
-    } catch (err) {
-      console.error(`[Pipeline] Error STT userID=${userID}: ${err.message}`);
-      return;
-    }
-
-    if (!transcript || !transcript.trim()) {
-      console.log(`[Pipeline] No se detectó transcripción para userID=${userID}`);
-      return;
-    }
 
     // Mostrar transcripción en consola
     console.log(`\n[Transcription] User: ${userID}\nText: "${transcript}"\n`);
@@ -69,6 +54,9 @@ export class VoicePipeline {
     } catch (err) {
       console.warn(`[Pipeline] Error guardando en DB: ${err.message}`);
     }
+
+    const elapsed = Date.now() - t0;
+    console.log(`[Pipeline] Pipeline completado en ${elapsed}ms`);
   }
 }
 

@@ -1,5 +1,4 @@
 import { joinChannel, leaveChannel, getConnection } from "../voice/connection.js";
-import { VADManager } from "../voice/vad.js";
 
 /**
  * Registra los slash commands /vc en Dysnomia.
@@ -42,7 +41,7 @@ export function registerVoiceCommands(bot, config, pipeline) {
 /**
  * Maneja interacciones de /vc
  */
-export async function handleVoiceCommand(interaction, bot, config, pipeline, reconnectManager) {
+export async function handleVoiceCommand(interaction, bot, config, pipeline) {
   const sub = interaction.data.options?.[0];
   if (!sub) return;
 
@@ -70,10 +69,10 @@ export async function handleVoiceCommand(interaction, bot, config, pipeline, rec
       }
 
       try {
-        const vadManager = new VADManager(config.voice);
-        await joinChannel(guildId, channelId, vadManager, pipeline);
+        // AudioProcessor se crea automáticamente en joinChannel
+        await joinChannel(guildId, channelId, pipeline);
         await interaction.createFollowup(
-          `Conectado al canal <#${channelId}>. Modo: \`${config.voice.listen_mode}\``
+          `Conectado al canal <#${channelId}>. Escuchando audio en tiempo real con Vosk...`
         );
       } catch (err) {
         console.error(`[Cmd/vc join] ${err.message}`);
@@ -103,15 +102,16 @@ export async function handleVoiceCommand(interaction, bot, config, pipeline, rec
       const m = Math.floor((uptime % 3600) / 60);
       const s = Math.floor(uptime % 60);
 
+      const activeUsers = state.audioProcessor.getActiveUserCount();
+
       const lines = [
         `**Estado VoiceGuard**`,
         `Canal: <#${state.channelId}>`,
-        `Modo: \`${config.voice.listen_mode}\``,
-        `STT: \`${config.stt.provider}\``,
+        `Usuarios activos: ${activeUsers}`,
+        `STT: \`Vosk (client-side realtime)\``,
         `TTS: \`${config.tts.provider}\``,
         `LLM: \`${config.llm.model}\``,
         `Uptime: \`${h}h ${m}m ${s}s\``,
-        `Reconexión: un solo canal por servidor`,
       ];
 
       await interaction.createFollowup(lines.join("\n"));

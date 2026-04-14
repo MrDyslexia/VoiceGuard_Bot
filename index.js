@@ -4,7 +4,7 @@
  * Orden de inicialización:
  * 1. Cargar config (TOML + env vars)
  * 2. Inicializar SQLite
- * 3. Cargar modelo Silero VAD
+ * 3. Cargar modelo Vosk STT
  * 4. Crear instancias de STT, TTS, LLM, Moderation
  * 5. Iniciar bot Dysnomia
  * 6. Registrar slash commands
@@ -17,7 +17,6 @@ const Dysnomia = require("@projectdysnomia/dysnomia");
 
 import { loadConfig } from "./config/settings.js";
 import { initDB } from "./database/db.js";
-import { initSilero } from "./voice/silero.js";
 import { initConnectionManager, getAllConnections } from "./voice/connection.js";
 import { getSTTProvider } from "./stt/factory.js";
 import { getTTSProvider } from "./tts/factory.js";
@@ -56,20 +55,20 @@ log("INFO", "VoiceGuard iniciando...");
 // ── 2. SQLite ─────────────────────────────────────────────────────────────────
 initDB(config.database.path);
 
-// ── 3. Silero VAD ─────────────────────────────────────────────────────────────
-try {
-  await initSilero();
-} catch (err) {
-  log("WARN", `Silero VAD no disponible: ${err.message}`);
-  log("WARN", "El bot iniciará pero la detección de voz no funcionará.");
+// ── 3. Providers ──────────────────────────────────────────────────────────────
+// Nota: Vosk STT se carga ahora sin servidor Python externo
+const sttProvider = getSTTProvider(config.stt);
+
+// Obtener el modelo Vosk si está disponible
+let voskModel = null;
+if (sttProvider.getModel) {
+  voskModel = sttProvider.getModel();
 }
 
-// ── 4. Providers ──────────────────────────────────────────────────────────────
-const sttProvider = getSTTProvider(config.stt);
 const ttsProvider = getTTSProvider(config.tts);
 const llmClient = new LLMClient(config.llm);
 
-// ── 5. Bot Dysnomia ───────────────────────────────────────────────────────────
+// ── 4. Bot Dysnomia ───────────────────────────────────────────────────────────
 // Solo intents no-privilegiados.
 // GUILD_MEMBERS(2) y MESSAGE_CONTENT(32768) son privilegiados — requieren
 // activación explícita en Discord Developer Portal → Bot → Privileged Gateway Intents.
@@ -95,9 +94,9 @@ const pipeline = new VoicePipeline({
 });
 
 // ── Connection manager ────────────────────────────────────────────────────────
-initConnectionManager(bot, config);
+initConnectionManager(bot, config, voskModel);
 
-// ── 6. Events ─────────────────────────────────────────────────────────────────
+// ── 5. Events ─────────────────────────────────────────────────────────────────
 bot.on("ready", async () => {
   log("INFO", `Bot listo como ${bot.user.username}#${bot.user.discriminator}`);
 
@@ -150,6 +149,14 @@ bot.on("interactionCreate", async (interaction) => {
       await interaction.createFollowup(`Error interno: ${err.message}`);
     } catch (_) {}
   }
+});
+
+// ── Voice State Updates — Limpiar usuarios cuando salen del canal ────────────
+bot.on("voiceStateUpdate", (member, oldState, newState) => {
+  // Este event se dispara cuando un usuario cambia de estado de voz
+  // oldState = estado anterior, newState = estado nuevo
+  // No necesitamos hacer nada aquí por ahora, AudioProcessor se encarga
+  // en el disconnect event de la conexión de voz
 });
 
 bot.on("error", (err) => {

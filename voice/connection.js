@@ -1,18 +1,16 @@
-import { decodeOpus } from "./opus.js";
-import { ReconnectionManager } from "./reconnect.js";
+import { AudioProcessor } from "./audio-processor.js";
 import { Readable } from "stream";
-import { resample48to16mono } from "./resample.js";
 
-// Map<guildId, { connection, channelId, vadManager, pipeline }>
+// Map<guildId, { connection, channelId, audioProcessor }>
 const _connections = new Map();
-let _reconnectManager = null;
 let _bot = null;
 let _config = null;
+let _voskModel = null;
 
-export function initConnectionManager(bot, config) {
+export function initConnectionManager(bot, config, voskModel) {
   _bot = bot;
   _config = config;
-  _reconnectManager = new ReconnectionManager(config.voice.reconnect);
+  _voskModel = voskModel;
 }
 
 export function getConnection(guildId) {
@@ -27,11 +25,10 @@ export function getAllConnections() {
  * Une el bot a un canal de voz.
  * @param {string} guildId
  * @param {string} channelId
- * @param {import('./vad.js').VADManager} vadManager
  * @param {import('./pipeline.js').VoicePipeline} pipeline
  * @returns {Promise<object>} VoiceConnection
  */
-export async function joinChannel(guildId, channelId, vadManager, pipeline) {
+export async function joinChannel(guildId, channelId, pipeline) {
   // Salir del canal anterior si existe
   if (_connections.has(guildId)) {
     await leaveChannel(guildId);
@@ -63,15 +60,25 @@ export async function joinChannel(guildId, channelId, vadManager, pipeline) {
     opusOnly: false,
   });
 
-  _connections.set(guildId, { connection, channelId, vadManager, pipeline });
+  // Crear AudioProcessor para este guild
+  const audioProcessor = new AudioProcessor(_config.voice);
+  
+  // Pasar modelo Vosk al AudioProcessor
+  if (_voskModel) {
+    audioProcessor.setVoskModel(_voskModel);
+  } else {
+    console.warn(`[Voice] Modelo Vosk no disponible. AudioProcessor operará sin STT.`);
+  }
+
+  _connections.set(guildId, { connection, channelId, audioProcessor });
 
   // Esperar a que la conexión esté lista antes de suscribir
   let readyFired = false;
-  
+
   const readyTimeout = setTimeout(() => {
     if (!readyFired) {
       console.warn(`[Voice] Ready no se disparó dentro de 5s para guild=${guildId}, procediendo igual`);
-      _subscribeAudio(guildId, connection, vadManager, pipeline);
+      _subscribeAudio(guildId, connection, audioProcessor, pipeline);
     }
   }, 5000);
 
@@ -79,7 +86,7 @@ export async function joinChannel(guildId, channelId, vadManager, pipeline) {
     readyFired = true;
     clearTimeout(readyTimeout);
     console.log(`[Voice] Ready en guild=${guildId} channel=${channelId}`);
-    
+
     // Enviar silence frame para que Discord comience a enviar audio
     try {
       const silenceFrame = Buffer.alloc(3840, 0); // 3840 bytes de silencio (20ms @ 48kHz stereo)
@@ -88,8 +95,8 @@ export async function joinChannel(guildId, channelId, vadManager, pipeline) {
     } catch (err) {
       console.warn(`[Voice] Error enviando silence frame: ${err.message}`);
     }
-    
-    _subscribeAudio(guildId, connection, vadManager, pipeline);
+
+    _subscribeAudio(guildId, connection, audioProcessor, pipeline);
   });
 
   connection.on("error", (err) => {
@@ -100,97 +107,47 @@ export async function joinChannel(guildId, channelId, vadManager, pipeline) {
     console.warn(`[Voice] Desconectado de guild=${guildId}`);
     const state = _connections.get(guildId);
     if (state) {
-      state.vadManager.reset();
+      state.audioProcessor.cleanup();
     }
-
-    if (!_reconnectManager.isReconnecting(guildId)) {
-      _reconnectManager.start(
-        guildId,
-        () => joinChannel(guildId, channelId, vadManager, pipeline),
-        () => {
-          console.error(`[Voice] Reconexión fallida permanentemente para guild=${guildId}`);
-          _connections.delete(guildId);
-        }
-      );
-    }
+    _connections.delete(guildId);
   });
 
   return connection;
 }
 
-function _subscribeAudio(guildId, connection, vadManager, pipeline) {
+function _subscribeAudio(guildId, connection, audioProcessor, pipeline) {
   console.log(`[Voice] Suscribiendo a audio opus en guild=${guildId}`);
   const opusStream = connection.receive("opus");
-  
-  // Map para acumular audio por usuario
-  const userAudioBuffers = new Map();
-  const SILENCE_THRESHOLD_MS = 1000;
-  const MIN_UTTERANCE_MS = 200;
-  const MAX_UTTERANCE_MS = 30000;
 
-  opusStream.on("data", async (opusData, userID) => {
+  // Configurar listeners de AudioProcessor
+  audioProcessor.on("transcription", async (userID, text) => {
+    console.log(`[Voice] Transcripción recibida de ${userID.slice(-6)}: "${text}"`);
+    try {
+      await pipeline.process(guildId, userID, text);
+    } catch (err) {
+      console.error(`[Voice] Error procesando transcripción: ${err.message}`);
+    }
+  });
+
+  audioProcessor.on("partial", (userID, partial) => {
+    // Log de resultado parcial (opcional, descomenta para ver en tiempo real)
+    // console.log(`\r[Voice] Parcial [${userID.slice(-6)}]: ${partial.padEnd(50)}`);
+  });
+
+  audioProcessor.on("error", (err) => {
+    console.error(`[Voice] Error en AudioProcessor: ${err.message}`);
+  });
+
+  opusStream.on("data", (opusData, userID) => {
     if (!opusData || !userID) {
       console.warn(`[Voice] Packet malformado guild=${guildId}`);
       return;
     }
 
     try {
-      const pcm48k = decodeOpus(opusData, userID);
-      
-      if (!userAudioBuffers.has(userID)) {
-        console.log(`[Voice] Nuevo usuario ${userID.slice(-6)} en guild=${guildId}`);
-        userAudioBuffers.set(userID, {
-          chunks: [],
-          lastFrameTime: Date.now(),
-          totalMs: 0,
-          timeoutHandle: null,
-        });
-      }
-      
-      const userBuffer = userAudioBuffers.get(userID);
-      const now = Date.now();
-      const timeSinceLastFrame = now - userBuffer.lastFrameTime;
-      const FRAME_DURATION_MS = 20;
-      
-      // Si hay silencio prolongado, procesar buffer anterior
-      if (timeSinceLastFrame > SILENCE_THRESHOLD_MS && userBuffer.chunks.length > 0) {
-        if (userBuffer.totalMs >= MIN_UTTERANCE_MS) {
-          console.log(`[Voice] Silencio detectado para ${userID.slice(-6)}: ${userBuffer.totalMs}ms de audio`);
-          await _processAndSendAudio(userID, userBuffer, pipeline, guildId);
-        }
-        userBuffer.chunks = [];
-        userBuffer.totalMs = 0;
-      }
-      
-      // Agregar frame
-      userBuffer.chunks.push(pcm48k);
-      userBuffer.totalMs += FRAME_DURATION_MS;
-      userBuffer.lastFrameTime = now;
-      
-      if (userBuffer.timeoutHandle) {
-        clearTimeout(userBuffer.timeoutHandle);
-      }
-      
-      // Si se alcanzó máximo, procesar
-      if (userBuffer.totalMs >= MAX_UTTERANCE_MS) {
-        console.log(`[Voice] Máximo de utterance para ${userID.slice(-6)}`);
-        await _processAndSendAudio(userID, userBuffer, pipeline, guildId);
-        userBuffer.chunks = [];
-        userBuffer.totalMs = 0;
-      } else {
-        // Timeout para procesar si no hay más audio
-        userBuffer.timeoutHandle = setTimeout(async () => {
-          if (userBuffer.chunks.length > 0 && userBuffer.totalMs >= MIN_UTTERANCE_MS) {
-            console.log(`[Voice] Timeout de silencio para ${userID.slice(-6)}: ${userBuffer.totalMs}ms`);
-            await _processAndSendAudio(userID, userBuffer, pipeline, guildId);
-            userBuffer.chunks = [];
-            userBuffer.totalMs = 0;
-          }
-        }, SILENCE_THRESHOLD_MS);
-      }
-      
+      audioProcessor.processOpusPacket(opusData, userID);
     } catch (err) {
-      console.error(`[Voice] Error procesando frame: ${err.message}`);
+      console.error(`[Voice] Error procesando paquete: ${err.message}`);
     }
   });
 
@@ -200,37 +157,8 @@ function _subscribeAudio(guildId, connection, vadManager, pipeline) {
 
   opusStream.on("end", () => {
     console.warn(`[Voice] OpusStream terminado para guild=${guildId}`);
-    for (const [userID, buffer] of userAudioBuffers) {
-      if (buffer.timeoutHandle) clearTimeout(buffer.timeoutHandle);
-      if (buffer.chunks.length > 0 && buffer.totalMs >= MIN_UTTERANCE_MS) {
-        _processAndSendAudio(userID, buffer, pipeline, guildId).catch(err => {
-          console.error(`[Voice] Error procesando buffer final: ${err.message}`);
-        });
-      }
-    }
-    userAudioBuffers.clear();
+    audioProcessor.cleanup();
   });
-}
-
-async function _processAndSendAudio(userID, userBuffer, pipeline, guildId) {
-  if (userBuffer.chunks.length === 0) return;
-  
-  try {
-    const totalLength = userBuffer.chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-    const combined48k = Buffer.allocUnsafe(totalLength);
-    let offset = 0;
-    for (const chunk of userBuffer.chunks) {
-      chunk.copy(combined48k, offset);
-      offset += chunk.length;
-    }
-    
-    const pcm16k = resample48to16mono(combined48k);
-    
-    console.log(`[Voice] Procesando: ${pcm16k.length} bytes (16kHz mono), ${userBuffer.totalMs}ms`);
-    await pipeline.process(guildId, userID, pcm16k, null);
-  } catch (err) {
-    console.error(`[Voice] Error procesando audio: ${err.message}`);
-  }
 }
 
 /**
@@ -240,14 +168,11 @@ export async function leaveChannel(guildId) {
   const state = _connections.get(guildId);
   if (!state) return;
 
-  _reconnectManager.cancel(guildId);
-
   try {
     state.connection.disconnect();
   } catch (_) {}
 
-  state.vadManager.reset();
-  state.vadManager.removeAllListeners();
+  state.audioProcessor.cleanup();
 
   _connections.delete(guildId);
   console.log(`[Voice] Desconectado de guild=${guildId}`);
