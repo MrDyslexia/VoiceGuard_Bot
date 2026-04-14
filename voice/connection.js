@@ -1,5 +1,6 @@
 import { decodeOpus } from "./opus.js";
 import { ReconnectionManager } from "./reconnect.js";
+import { Readable } from "stream";
 
 // Map<guildId, { connection, channelId, vadManager, pipeline }>
 const _connections = new Map();
@@ -79,6 +80,16 @@ export async function joinChannel(guildId, channelId, vadManager, pipeline) {
     readyFired = true;
     clearTimeout(readyTimeout);
     console.log(`[Voice] Ready en guild=${guildId} channel=${channelId}`);
+    
+    // Enviar silence frame para que Discord comience a enviar audio
+    try {
+      const silenceFrame = Buffer.alloc(3840, 0); // 3840 bytes de silencio (20ms @ 48kHz stereo)
+      connection.play(Readable.from([silenceFrame]), { format: "pcm", duration: 0.02 });
+      console.log(`[Voice] Silence frame enviado para guild=${guildId}`);
+    } catch (err) {
+      console.warn(`[Voice] Error enviando silence frame: ${err.message}`);
+    }
+    
     _subscribeAudio(guildId, connection, vadManager, pipeline);
   });
 
