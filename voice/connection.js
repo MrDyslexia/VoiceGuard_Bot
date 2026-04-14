@@ -65,7 +65,19 @@ export async function joinChannel(guildId, channelId, vadManager, pipeline) {
 
   _connections.set(guildId, { connection, channelId, vadManager, pipeline });
 
+  // Esperar a que la conexión esté lista antes de suscribir
+  let readyFired = false;
+  
+  const readyTimeout = setTimeout(() => {
+    if (!readyFired) {
+      console.warn(`[Voice] Ready no se disparó dentro de 5s para guild=${guildId}, procediendo igual`);
+      _subscribeAudio(guildId, connection, vadManager, pipeline);
+    }
+  }, 5000);
+
   connection.on("ready", () => {
+    readyFired = true;
+    clearTimeout(readyTimeout);
     console.log(`[Voice] Ready en guild=${guildId} channel=${channelId}`);
     _subscribeAudio(guildId, connection, vadManager, pipeline);
   });
@@ -97,6 +109,7 @@ export async function joinChannel(guildId, channelId, vadManager, pipeline) {
 }
 
 function _subscribeAudio(guildId, connection, vadManager, pipeline) {
+  console.log(`[Voice] Suscribiendo a audio opus en guild=${guildId}`);
   const opusStream = connection.receive("opus");
 
   opusStream.on("data", async (opusData, userID) => {
@@ -104,6 +117,8 @@ function _subscribeAudio(guildId, connection, vadManager, pipeline) {
       console.warn(`[Voice] Packet malformado guild=${guildId} dataLen=${opusData?.length} userID=${userID}`);
       return;
     }
+
+    console.log(`[Voice] Frame recibido de userID=${userID} dataLen=${opusData.length}`);
 
     try {
       const pcm = decodeOpus(opusData, userID);
@@ -115,6 +130,10 @@ function _subscribeAudio(guildId, connection, vadManager, pipeline) {
 
   opusStream.on("error", (err) => {
     console.error(`[Voice] OpusStream error guild=${guildId}: ${err.message}`);
+  });
+
+  opusStream.on("end", () => {
+    console.warn(`[Voice] OpusStream terminado para guild=${guildId}`);
   });
 
   // Conectar VAD eventos → pipeline
