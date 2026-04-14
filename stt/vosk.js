@@ -190,7 +190,15 @@ export class VoskSTT extends STTProvider {
       const waitForFinalResult = () => {
         const checkInterval = setInterval(() => {
           const results = this[cacheKey] || [];
-          const finalResult = results.find((r) => r.final === true);
+          // Buscar CUALQUIER resultado final (no necesariamente el primero, puede haber múltiples)
+          // Preferir el que tenga texto no vacío
+          const finalResults = results.filter((r) => r.final === true);
+          let finalResult = finalResults.find((r) => (r.text || "").trim().length > 0);
+          
+          // Si no hay resultado final con texto, usar el primero disponible
+          if (!finalResult && finalResults.length > 0) {
+            finalResult = finalResults[0];
+          }
 
           if (finalResult) {
             clearTimeout(timeout);

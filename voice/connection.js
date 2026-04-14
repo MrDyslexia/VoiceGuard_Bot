@@ -153,16 +153,22 @@ function _subscribeAudio(guildId, connection, vadManager, pipeline) {
       const now = Date.now();
       const timeSinceLastFrame = now - userBuffer.lastFrameTime;
       
+      // PCM 48kHz stereo en Dysnomia = 3840 bytes por 20ms
+      // Pero luego se resamplea a 16kHz mono → 640 bytes por 20ms
+      // Por lo tanto: 16000 Hz * 2 bytes/sample * 0.020s = 640 bytes
+      const BYTES_PER_20MS = 640; // 16kHz mono s16le, 20ms
+      const durationMs = (pcm.length / BYTES_PER_20MS) * 20;
+      
       // Si han pasado más de 2 segundos sin audio, resetear el buffer
       if (timeSinceLastFrame > 2000 && userBuffer.totalDuration > 0) {
-        console.log(`[Voice] Silencio prolongado de ${userBuffer.totalDuration}ms detectado para userID=${userID}`);
+        console.log(`[Voice] Silencio prolongado de ${userBuffer.totalDuration.toFixed(0)}ms detectado para userID=${userID}`);
         await _processAndSendAudio(userID, userBuffer, pipeline, guildId);
         userBuffer.chunks = [];
         userBuffer.totalDuration = 0;
       }
       
       userBuffer.chunks.push(pcm);
-      userBuffer.totalDuration += pcm.length / (16000 * 2); // aprox ms basado en 16kHz stereo (?) - ajustar
+      userBuffer.totalDuration += durationMs;
       userBuffer.lastFrameTime = now;
       
       // Limpiar timeout anterior
